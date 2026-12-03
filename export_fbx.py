@@ -25,7 +25,7 @@ def camera_up(dataset, interval):
     spec = importlib.util.spec_from_file_location('gw_colmap_loader', loader_path)
     loader = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(loader)
-    registered = loader.read_extrinsics_binary(dataset/'dense/sparse/images.bin')
+    registered = loader.read_extrinsics_binary(dataset/'dense/sparse/images.bin', load_points2D=False)
     rotations = np.array([im.qvec2rotmat() for im in registered.values() if im.name in selected])
     if len(rotations) < 2:
         raise ValueError(f'Only {len(rotations)} registered upright photo(s) in {first}–{last}. '

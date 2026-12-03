@@ -439,10 +439,9 @@ def main(
     # Load scene and Gaussian model
     gaussians = GaussianModel(dataset.sh_degree, use_unbounded_opacity=dataset.use_unbounded_opacity)
     scene = Scene(dataset, gaussians, load_iteration=args.iteration, shuffle=False)
-    gaussians.load_ply(os.path.join(dataset.model_path, "point_cloud", f"iteration_{args.iteration}", "point_cloud.ply"))
     if gaussians.learn_occupancy:
         gaussians.set_occupancy_mode("occupancy_shift")
-    print(f"[INFO] Loaded Gaussian Model from {os.path.join(dataset.model_path, 'point_cloud', f'iteration_{args.iteration}', 'point_cloud.ply')}")
+    print(f"[INFO] Loaded Gaussian Model from {os.path.join(dataset.model_path, 'point_cloud', f'iteration_{scene.loaded_iter}', 'point_cloud.ply')}")
     print(f"[INFO]    > Number of Gaussians: {gaussians._xyz.shape[0]}")
     
     # Background color and kernel size

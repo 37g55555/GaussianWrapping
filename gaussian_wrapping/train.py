@@ -92,14 +92,16 @@ def training(
         use_unbounded_opacity=dataset.use_unbounded_opacity,
         use_exposure_compensation=args.exposure_compensation,
     )
-    scene = Scene(dataset, gaussians)
-    
+    scene = Scene(dataset, gaussians, initialize_from_sparse=not checkpoint)
+
     if args.exposure_compensation:
-        n_cameras = len(scene.getTrainCameras().copy())
+        n_cameras = len(scene.getTrainCameras())
         print(f"[INFO] Using exposure compensation for {n_cameras} cameras.")
-        gaussians.initialize_exposure_compensation(num_cameras=n_cameras)
-    
-    gaussians.training_setup(opt)
+        if not checkpoint:
+            gaussians.initialize_exposure_compensation(num_cameras=n_cameras)
+
+    if not checkpoint:
+        gaussians.training_setup(opt)
     print(f"[INFO] Using 3D Mip Filter: {gaussians.use_mip_filter}")
     print(f"[INFO] Using learnable SDF: {gaussians.learn_occupancy}")
 

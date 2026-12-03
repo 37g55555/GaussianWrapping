@@ -585,6 +585,8 @@ def evaluate_mesh_colors(
     trunc_margin:float=None,
     override_points:torch.Tensor=None,
     return_hit_mask:bool=False,
+    depth_cache:dict=None,
+    depth_cache_bytes:int=0,
 ) -> torch.Tensor:
     """Evaluate vertex colors using Depth Fusion.
     Vertices that are not visible won't be assigned a color.
@@ -621,19 +623,26 @@ def evaluate_mesh_colors(
         mesh_renderer = MeshRenderer(mesh_rasterizer)
     
     for cam_id, view in enumerate(tqdm(views, desc=f"Computing vertex colors")):
-        faces_mask = is_in_view_frustum(mesh.verts, view)[mesh.faces].any(axis=1)
-        render_pkg = mesh_renderer(
-            Meshes(verts=mesh.verts, faces=mesh.faces[faces_mask]),
-            cam_idx=cam_id,
-            return_depth=True,
-            return_normals=True,
-            use_antialiasing=False,
-        )
-        if view.gt_mask is not None:
-            render_pkg['depth'] = render_pkg['depth'].squeeze()*(view.gt_mask.to(points.device).squeeze(0) > 0.5)
+        depth = depth_cache.pop(cam_id, None) if depth_cache is not None else None
+        if depth is None:
+            faces_mask = is_in_view_frustum(mesh.verts, view)[mesh.faces].any(axis=1)
+            depth = mesh_renderer(
+                Meshes(verts=mesh.verts, faces=mesh.faces[faces_mask]),
+                cam_idx=cam_id,
+                return_depth=True,
+                use_antialiasing=False,
+            )["depth"]
+            if view.gt_mask is not None:
+                depth = depth.squeeze() * (view.gt_mask.to(points.device).squeeze(0) > 0.5)
+            size = depth.numel() * depth.element_size()
+            if depth_cache is not None and not depth.requires_grad and size <= depth_cache_bytes:
+                depth_cache[cam_id] = depth.detach().cpu()
+                depth_cache_bytes -= size
+        else:
+            depth = depth.to(points.device)
         tsdf_volume.integrate(
-            img=view.original_image.to(points.device), 
-            depth=render_pkg["depth"],
+            img=view.original_image.to(points.device),
+            depth=depth,
             camera=view, 
             obs_weight=1.0,
             override_points=None,
@@ -672,7 +681,8 @@ def evaluate_mesh_colors_all_vertices(
     Returns:
         vertex_colors (torch.Tensor): Colors. Has shape (N, 3).
     """
-    # First pass : evaluate colors for visible vertices
+    # Reuse up to 256 MiB of depth maps within this color evaluation.
+    depth_cache = {}
     print(f"[INFO] Computing colors for visible vertices.")
     vertex_colors, color_mask = evaluate_mesh_colors(
         views=views, 
@@ -682,8 +692,12 @@ def evaluate_mesh_colors_all_vertices(
         trunc_margin=trunc_margin,
         return_hit_mask=True,
         override_points=override_points,
+        depth_cache=depth_cache,
+        depth_cache_bytes=256 * 1024**2,
     )
-    
+    if color_mask.all():
+        return vertex_colors
+
     # Second pass : evaluate colors for non-visible vertices by using a larger truncation margin
     print(f"[INFO] Estimating colors for non-visible vertices.")
     vertex_colors[~color_mask] = evaluate_mesh_colors(
@@ -694,6 +708,7 @@ def evaluate_mesh_colors_all_vertices(
         trunc_margin=1.0 * get_cameras_spatial_extent(views)["radius"],
         return_hit_mask=False,
         override_points=mesh.verts[~color_mask] if override_points is None else override_points[~color_mask],
+        depth_cache=depth_cache,
     )
     return vertex_colors
 

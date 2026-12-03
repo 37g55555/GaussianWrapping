@@ -10,7 +10,9 @@
 #
 
 import torch
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
+from functools import partial
 from PIL import Image, ImageOps
 from pathlib import Path
 from typing import List
@@ -21,7 +23,7 @@ from utils.graphics_utils import fov2focal
 
 WARNED = False
 
-def loadCam(args, id, cam_info, resolution_scale):
+def load_camera_image(args, cam_info, resolution_scale):
     orig_w, orig_h = cam_info.width, cam_info.height
 
     if args.resolution in [1, 2, 4, 8]:
@@ -60,21 +62,31 @@ def loadCam(args, id, cam_info, resolution_scale):
     masks = Path(args.source_path)/'masks'
     if masks.is_dir():
         with Image.open(masks/(Path(cam_info.image_path).name+'.png')) as mask:
-            pixels = np.asarray(mask.convert('L').resize(resolution, Image.Resampling.NEAREST))
+            pixels = np.asarray(mask.resize(resolution, Image.Resampling.NEAREST).convert('L'))
             loaded_mask = torch.from_numpy((pixels >= 128).astype(np.uint8))[None]
 
-    return Camera(colmap_id=cam_info.uid, R=cam_info.R, T=cam_info.T, 
-                  FoVx=cam_info.FovX, FoVy=cam_info.FovY, 
-                  image=gt_image, gt_alpha_mask=loaded_mask,
-                  image_name=cam_info.image_name, uid=id, data_device=args.data_device)
+    return gt_image, loaded_mask
+
+
+def make_camera(args, index, cam_info, pixels):
+    image, mask = pixels
+    return Camera(colmap_id=cam_info.uid, R=cam_info.R, T=cam_info.T,
+                  FoVx=cam_info.FovX, FoVy=cam_info.FovY,
+                  image=image, gt_alpha_mask=mask,
+                  image_name=cam_info.image_name, uid=index, data_device=args.data_device)
+
+
+def loadCam(args, id, cam_info, resolution_scale):
+    return make_camera(args, id, cam_info, load_camera_image(args, cam_info, resolution_scale))
+
 
 def cameraList_from_camInfos(cam_infos, resolution_scale, args):
-    camera_list = []
-
-    for id, c in enumerate(cam_infos):
-        camera_list.append(loadCam(args, id, c, resolution_scale))
-
-    return camera_list
+    if args.data_device != 'cpu' or len(cam_infos) < 2:
+        return [loadCam(args, index, info, resolution_scale) for index, info in enumerate(cam_infos)]
+    decode = partial(load_camera_image, args, resolution_scale=resolution_scale)
+    with ThreadPoolExecutor(max_workers=4) as workers:
+        return [make_camera(args, index, info, pixels)
+                for index, (info, pixels) in enumerate(zip(cam_infos, workers.map(decode, cam_infos)))]
 
 
 def project_foreground(camera, points_cam):

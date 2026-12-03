@@ -628,8 +628,7 @@ class GaussianModel:
         
             valid = torch.logical_and(valid_depth, in_screen)
             
-            # distance[valid] = torch.min(distance[valid], xyz_to_cam[valid])
-            distance[valid] = torch.min(distance[valid], z[valid])
+            distance = torch.where(valid, torch.minimum(distance, z), distance)
             valid_points = torch.logical_or(valid_points, valid)
             if focal_length < focal_x:
                 focal_length = focal_x

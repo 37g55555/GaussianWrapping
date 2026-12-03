@@ -118,18 +118,16 @@ def storePly(path, xyz, rgb):
             ('nx', 'f4'), ('ny', 'f4'), ('nz', 'f4'),
             ('red', 'u1'), ('green', 'u1'), ('blue', 'u1')]
     
-    normals = np.zeros_like(xyz)
-
-    elements = np.empty(xyz.shape[0], dtype=dtype)
-    attributes = np.concatenate((xyz, normals, rgb), axis=1)
-    elements[:] = list(map(tuple, attributes))
+    elements = np.zeros(xyz.shape[0], dtype=dtype)
+    elements['x'], elements['y'], elements['z'] = xyz.T
+    elements['red'], elements['green'], elements['blue'] = rgb.T
 
     # Create the PlyData object and write to file
     vertex_element = PlyElement.describe(elements, 'vertex')
     ply_data = PlyData([vertex_element])
     ply_data.write(path)
 
-def readColmapSceneInfo(path, images, eval, llffhold=8):
+def readColmapSceneInfo(path, images, eval, llffhold=8, *, load_point_cloud=True):
     # NOTE: There is a slight naming difference in the PGSR pre-processing
     sparse_folder_possibilities = ["sparse", "sparse/0/"]
     for sparse_folder in sparse_folder_possibilities:
@@ -137,7 +135,7 @@ def readColmapSceneInfo(path, images, eval, llffhold=8):
             try:
                 cameras_extrinsic_file = os.path.join(path, f"{sparse_folder}", "images.bin")
                 cameras_intrinsic_file = os.path.join(path, f"{sparse_folder}", "cameras.bin")
-                cam_extrinsics = read_extrinsics_binary(cameras_extrinsic_file)
+                cam_extrinsics = read_extrinsics_binary(cameras_extrinsic_file, load_points2D=False)
                 cam_intrinsics = read_intrinsics_binary(cameras_intrinsic_file)
             except:
                 cameras_extrinsic_file = os.path.join(path, f"{sparse_folder}", "images.txt")
@@ -159,12 +157,12 @@ def readColmapSceneInfo(path, images, eval, llffhold=8):
             nerf_normalization = getNerfppNorm(train_cam_infos)
 
             ply_path = os.path.join(path, f"{sparse_folder}", "points3D.ply")
-            bin_path = os.path.join(path, f"{sparse_folder}", "points3D.bin")
-            txt_path = os.path.join(path, f"{sparse_folder}", "points3D.txt")
-
-            xyz, rgb, _ = read_points3D_binary(bin_path)
-            storePly(ply_path, xyz, rgb)
-            pcd = fetchPly(ply_path)
+            pcd = None
+            if load_point_cloud:
+                bin_path = os.path.join(path, f"{sparse_folder}", "points3D.bin")
+                xyz, rgb, _ = read_points3D_binary(bin_path)
+                storePly(ply_path, xyz, rgb)
+                pcd = fetchPly(ply_path)
 
             scene_info = SceneInfo(point_cloud=pcd,
                                 train_cameras=train_cam_infos,

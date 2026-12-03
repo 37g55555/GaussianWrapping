@@ -11,6 +11,7 @@
 
 import numpy as np
 import collections
+import os
 import struct
 
 CameraModel = collections.namedtuple(
@@ -185,7 +186,7 @@ def read_intrinsics_text(path):
                                             params=params)
     return cameras
 
-def read_extrinsics_binary(path_to_model_file):
+def read_extrinsics_binary(path_to_model_file, *, load_points2D=True):
     """
     see: src/base/reconstruction.cc
         void Reconstruction::ReadImagesBinary(const std::string& path)
@@ -193,6 +194,7 @@ def read_extrinsics_binary(path_to_model_file):
     """
     images = {}
     with open(path_to_model_file, "rb") as fid:
+        file_size = os.fstat(fid.fileno()).st_size
         num_reg_images = read_next_bytes(fid, 8, "Q")[0]
         for _ in range(num_reg_images):
             binary_image_properties = read_next_bytes(
@@ -208,11 +210,17 @@ def read_extrinsics_binary(path_to_model_file):
                 current_char = read_next_bytes(fid, 1, "c")[0]
             num_points2D = read_next_bytes(fid, num_bytes=8,
                                            format_char_sequence="Q")[0]
-            x_y_id_s = read_next_bytes(fid, num_bytes=24*num_points2D,
-                                       format_char_sequence="ddq"*num_points2D)
-            xys = np.column_stack([tuple(map(float, x_y_id_s[0::3])),
-                                   tuple(map(float, x_y_id_s[1::3]))])
-            point3D_ids = np.array(tuple(map(int, x_y_id_s[2::3])))
+            if load_points2D:
+                x_y_id_s = read_next_bytes(fid, num_bytes=24*num_points2D,
+                                           format_char_sequence="ddq"*num_points2D)
+                xys = np.column_stack([tuple(map(float, x_y_id_s[0::3])),
+                                       tuple(map(float, x_y_id_s[1::3]))])
+                point3D_ids = np.array(tuple(map(int, x_y_id_s[2::3])))
+            else:
+                if fid.seek(24*num_points2D, 1) > file_size:
+                    raise EOFError(f"Truncated COLMAP observations for {image_name}")
+                xys = np.empty((0, 2))
+                point3D_ids = np.empty(0, dtype=np.int64)
             images[image_id] = Image(
                 id=image_id, qvec=qvec, tvec=tvec,
                 camera_id=camera_id, name=image_name,

@@ -10,21 +10,27 @@ if [ -n "$fbx_help" ]; then
   exit 0
 fi
 
+export COLMAP_BIN="${COLMAP_BIN:-$HOME/miniforge3/envs/colmap-cuda/bin/colmap}"
+if ! command -v "$COLMAP_BIN" >/dev/null; then
+  printf 'CUDA COLMAP executable not found: %s\n' "$COLMAP_BIN" >&2
+  exit 1
+fi
+
 mkdir -p "$DATASET_PATH/sparse" "$DATASET_PATH/dense"
 
-python prepare_masks.py -s "$DATASET_PATH"
+python prepare_masks.py -s "$DATASET_PATH" --raw-orientation
 
-colmap feature_extractor \
+"$COLMAP_BIN" feature_extractor \
   --database_path "$DATASET_PATH/database.db" \
   --image_path "$DATASET_PATH/images" --ImageReader.mask_path "$DATASET_PATH/masks"
-colmap exhaustive_matcher \
+"$COLMAP_BIN" exhaustive_matcher \
   --database_path "$DATASET_PATH/database.db"
-colmap mapper \
+"$COLMAP_BIN" mapper \
   --database_path "$DATASET_PATH/database.db" \
   --image_path "$DATASET_PATH/images" \
   --output_path "$DATASET_PATH/sparse"
 python merge_colmap_models.py -s "$DATASET_PATH"
-colmap image_undistorter \
+"$COLMAP_BIN" image_undistorter \
   --image_path "$DATASET_PATH/images" \
   --input_path "$DATASET_PATH/sparse/merged" \
   --output_path "$DATASET_PATH/dense" \

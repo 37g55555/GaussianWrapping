@@ -2,11 +2,15 @@
 """Merge connected COLMAP submodels and jointly refine their cameras."""
 import argparse
 from itertools import combinations
+import os
 from pathlib import Path
 import shutil
 import struct
 import subprocess
 import tempfile
+
+
+COLMAP_BIN = os.environ.get("COLMAP_BIN", "colmap")
 
 
 def image_names(model):
@@ -54,7 +58,7 @@ def merge(dataset):
                 if len(names & other) < 3:
                     continue
                 candidate = work/str(attempt); candidate.mkdir(); attempt += 1
-                result = subprocess.run(['colmap', 'model_merger', '--input_path1', str(current),
+                result = subprocess.run([COLMAP_BIN, 'model_merger', '--input_path1', str(current),
                                          '--input_path2', str(model), '--output_path', str(candidate)])
                 if result.returncode == 0 and (candidate/'images.bin').is_file() and (names | other) <= image_names(candidate):
                     models[i] = (candidate, names | other); models.pop(j); changed = True
@@ -67,7 +71,7 @@ def merge(dataset):
         if current.parent == work:
             refined = work/'refined'
             refined.mkdir()
-            subprocess.run(['colmap', 'bundle_adjuster', '--input_path', str(current),
+            subprocess.run([COLMAP_BIN, 'bundle_adjuster', '--input_path', str(current),
                             '--output_path', str(refined)], check=True)
             if image_names(refined) != names:
                 raise ValueError('Bundle adjustment changed the set of registered images.')
