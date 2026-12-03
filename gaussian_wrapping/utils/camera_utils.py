@@ -10,6 +10,9 @@
 #
 
 import torch
+from contextlib import nullcontext
+from PIL import Image, ImageOps
+from pathlib import Path
 from typing import List
 from scene.cameras import Camera
 import numpy as np
@@ -19,7 +22,7 @@ from utils.graphics_utils import fov2focal
 WARNED = False
 
 def loadCam(args, id, cam_info, resolution_scale):
-    orig_w, orig_h = cam_info.image.size
+    orig_w, orig_h = cam_info.width, cam_info.height
 
     if args.resolution in [1, 2, 4, 8]:
         resolution = round(orig_w/(resolution_scale * args.resolution)), round(orig_h/(resolution_scale * args.resolution))
@@ -40,14 +43,25 @@ def loadCam(args, id, cam_info, resolution_scale):
         scale = float(global_down) * float(resolution_scale)
         resolution = (int(orig_w / scale), int(orig_h / scale))
     
-    if len(cam_info.image.split()) > 3:
-        resized_image_rgb = torch.cat([PILtoTorch(im, resolution) for im in cam_info.image.split()[:3]], dim=0)
-        loaded_mask = PILtoTorch(cam_info.image.split()[3], resolution)
-        gt_image = resized_image_rgb
-    else:
-        resized_image_rgb = PILtoTorch(cam_info.image, resolution)
-        loaded_mask = None
-        gt_image = resized_image_rgb
+    # Decode file-backed images locally so full-resolution buffers cannot accumulate.
+    image = cam_info.image
+    filename = getattr(image, "filename", None)
+    with Image.open(filename) if filename else nullcontext(image) as source:
+        if source.size != (orig_w, orig_h):
+            source = ImageOps.exif_transpose(source)
+        if len(source.getbands()) > 3:
+            channels = source.split()
+            gt_image = torch.cat([PILtoTorch(im, resolution) for im in channels[:3]], dim=0)
+            loaded_mask = PILtoTorch(channels[3], resolution)
+        else:
+            gt_image = PILtoTorch(source, resolution)
+            loaded_mask = None
+
+    masks = Path(args.source_path)/'masks'
+    if masks.is_dir():
+        with Image.open(masks/(Path(cam_info.image_path).name+'.png')) as mask:
+            pixels = np.asarray(mask.convert('L').resize(resolution, Image.Resampling.NEAREST))
+            loaded_mask = torch.from_numpy((pixels >= 128).astype(np.uint8))[None]
 
     return Camera(colmap_id=cam_info.uid, R=cam_info.R, T=cam_info.T, 
                   FoVx=cam_info.FovX, FoVy=cam_info.FovY, 
@@ -61,6 +75,18 @@ def cameraList_from_camInfos(cam_infos, resolution_scale, args):
         camera_list.append(loadCam(args, id, c, resolution_scale))
 
     return camera_list
+
+
+def project_foreground(camera, points_cam):
+    """Check the mask at camera-space points projected to pixel centers."""
+    pixels = points_cam[..., :2] / points_cam[..., 2:].clamp_min(1e-7)
+    pixels = pixels*pixels.new_tensor([camera.Fx, camera.Fy])+pixels.new_tensor([camera.Cx, camera.Cy])
+    scale = pixels.new_tensor([camera.image_width, camera.image_height])
+    grid = (pixels.reshape(1, -1, 1, 2)+0.5)*2/scale-1
+    mask = camera.gt_mask.to(device=pixels.device, dtype=pixels.dtype)[None]
+    values = torch.nn.functional.grid_sample(mask, grid, mode='nearest', align_corners=False)
+    return (points_cam[..., 2] > 0) & (values.reshape(pixels.shape[:-1]) > 0.5)
+
 
 def camera_to_JSON(id, camera : Camera):
     Rt = np.zeros((4, 4))

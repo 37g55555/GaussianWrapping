@@ -13,7 +13,15 @@ from gaussian_renderer.ours import sample_depth_with_ours
 from scene import Scene
 from scene.gaussian_model import GaussianModel
 from scene.cameras import Camera
-from utils.camera_utils import get_cameras_spatial_extent
+from utils.camera_utils import get_cameras_spatial_extent, project_foreground
+
+
+def foreground_matches(valid, reference, neighbor, points):
+    if reference.gt_mask is not None:
+        valid &= reference.gt_mask[0].to(valid.device) > 0.5
+    if neighbor.gt_mask is not None:
+        valid &= project_foreground(neighbor, points)
+    return valid
 
 
 def compute_nearest_cameras(
@@ -246,6 +254,7 @@ class PatchMatch:
                 & (pixel_noise < self.pixel_noise_th)
                 & (render_pkg["median_depth"].squeeze() > 0)
             )
+            d_mask = foreground_matches(d_mask, viewpoint_cam, nearest_cam, pts_in_nearest_cam)
             weights = torch.exp(-pixel_noise)
             weights[~d_mask] = 0
         
@@ -384,6 +393,7 @@ class PatchMatchFast:
                 & (pixel_noise < self.pixel_noise_th)
                 & (render_pkg["median_depth"].squeeze() > 0)
             )
+            d_mask = foreground_matches(d_mask, viewpoint_cam, nearest_cam, pts_in_nearest_cam)
             weights = torch.exp(-pixel_noise)
             weights[~d_mask] = 0
         ##############################################

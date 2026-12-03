@@ -1,22 +1,36 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+export MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA
+
+FBX_ARGS=(-r "outputs/mesh_ours_2pivots.ply" "$@")
+fbx_help=$(python -c 'from export_fbx import parse_args; parse_args()' "${FBX_ARGS[@]}")
+if [ -n "$fbx_help" ]; then
+  printf '%s\n' "$fbx_help"
+  exit 0
+fi
+
 mkdir -p "$DATASET_PATH/sparse" "$DATASET_PATH/dense"
+
+python prepare_masks.py -s "$DATASET_PATH"
 
 colmap feature_extractor \
   --database_path "$DATASET_PATH/database.db" \
-  --image_path "$DATASET_PATH/images"
+  --image_path "$DATASET_PATH/images" --ImageReader.mask_path "$DATASET_PATH/masks"
 colmap exhaustive_matcher \
   --database_path "$DATASET_PATH/database.db"
 colmap mapper \
   --database_path "$DATASET_PATH/database.db" \
   --image_path "$DATASET_PATH/images" \
   --output_path "$DATASET_PATH/sparse"
+python merge_colmap_models.py -s "$DATASET_PATH"
 colmap image_undistorter \
   --image_path "$DATASET_PATH/images" \
-  --input_path "$DATASET_PATH/sparse/0" \
+  --input_path "$DATASET_PATH/sparse/merged" \
   --output_path "$DATASET_PATH/dense" \
   --output_type COLMAP
+
+python prepare_masks.py -s "$DATASET_PATH" --undistort --model "$DATASET_PATH/sparse/merged"
 
 TRAIN_ARGS=(
   -s "$DATASET_PATH/dense" -m "outputs"
@@ -29,10 +43,7 @@ TRAIN_ARGS=(
   --test_iterations -1
 )
 python gaussian_wrapping/train.py "${TRAIN_ARGS[@]}" \
-  -r 2 --iterations 7000 --checkpoint_iterations 7000
-python gaussian_wrapping/train.py "${TRAIN_ARGS[@]}" \
-  -r 4 --iterations 20000 --checkpoint_iterations 20000 \
-  --start_checkpoint "outputs/chkpnt7000.pth"
+  -r 4 --iterations 20000 --checkpoint_iterations 20000
 python gaussian_wrapping/train.py "${TRAIN_ARGS[@]}" \
   -r 8 --start_checkpoint "outputs/chkpnt20000.pth"
 
@@ -41,9 +52,4 @@ python gaussian_wrapping/pivot_based_mesh_extraction.py \
   --sdf_mode ours --isosurface_value 0.0 \
   --n_binary_steps 10 --use_valid_mask
 
-python isolate_supported_object.py \
-  -r "outputs/mesh_ours_2pivots.ply" \
-  -s "$DATASET_PATH/dense" -m "outputs"
-python export_fbx.py \
-  -r "outputs/mesh_ours_2pivots_post.ply" \
-  -s "$DATASET_PATH/dense" -m "outputs"
+python export_fbx.py --dataset "$DATASET_PATH" "${FBX_ARGS[@]}"

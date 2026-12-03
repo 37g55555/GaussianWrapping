@@ -111,8 +111,6 @@ def training(
     if checkpoint:
         (model_params, first_iter) = torch.load(checkpoint)
         gaussians.restore(model_params, opt)
-        if args.N_max_gaussians is not None and gaussians.get_xyz.shape[0] > args.N_max_gaussians:
-            print(f"[WARNING] Checkpoint has {gaussians.get_xyz.shape[0]} Gaussians, above cap {args.N_max_gaussians}. Growth is disabled until below the cap; existing points are not automatically reduced.")
         if args.use_normal_field:
             if first_iter > normal_field_config["start_iter"]:
                 normal_field_config["start_iter"] = first_iter + 1
@@ -315,6 +313,8 @@ def training(
                 )
                 
                 depth_normal, valid_points = depth_to_normal_with_mask(viewpoint_cam, depth_blend)  # (3, H, W), (H, W)
+                if viewpoint_cam.gt_mask is not None:
+                    valid_points = valid_points & (alpha_mask.squeeze(0) > 0.5)
                 normal_error_map = 1 - torch.linalg.vecdot(render_pkg["normal"], depth_normal, dim=0)  # (H, W)
                 depth_normal_loss = torch.where(valid_points.squeeze(), normal_error_map, torch.zeros_like(normal_error_map)).mean()
                 depth_normal_loss = args.lambda_depth_normal * depth_normal_loss
@@ -766,7 +766,7 @@ if __name__ == "__main__":
     # > Inspired by Mini-Splatting2.
     # > Used for pruning, densification and Gaussian pivots selection.
     parser.add_argument("--N_max_gaussians", type=int, default=None,
-        help="Cap Gaussian growth during initial and Normal Field densification. Highest-error candidates receive the available budget. Existing over-cap checkpoints are not automatically reduced. None = no limit.")
+        help="Cap Gaussian count during initial and Normal Field densification. None = no limit.")
     parser.add_argument("--warn_until_iter", type=int, default=3000)
     parser.add_argument("--non_maximal_pruning_iterations", nargs="+", type=int, default=[])
     parser.add_argument("--use_max_size_threshold", action=BooleanOptionalAction, default=False)

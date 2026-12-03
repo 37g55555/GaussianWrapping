@@ -629,6 +629,8 @@ def evaluate_mesh_colors(
             return_normals=True,
             use_antialiasing=False,
         )
+        if view.gt_mask is not None:
+            render_pkg['depth'] = render_pkg['depth'].squeeze()*(view.gt_mask.to(points.device).squeeze(0) > 0.5)
         tsdf_volume.integrate(
             img=view.original_image.to(points.device), 
             depth=render_pkg["depth"],

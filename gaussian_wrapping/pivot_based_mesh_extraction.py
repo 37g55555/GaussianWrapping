@@ -22,7 +22,7 @@ from regularization.sdf.learnable import refine_intersections_with_binary_search
 from regularization.sdf.depth_fusion import evaluate_mesh_colors_all_vertices
 from extraction.pivots import get_intersecting_pivots_from_normals, get_pivots_by_scores, sample_random_pivots, get_searched_pivots
 from extraction.mesh import extract_mesh, compute_isosurface_value_from_depth
-from utils.camera_utils import get_cameras_spatial_extent
+from utils.camera_utils import get_cameras_spatial_extent, project_foreground
 from utils.geometry_utils import transform_points_world_to_view
 import time
 from tqdm import tqdm
@@ -59,22 +59,9 @@ def post_process_mesh(mesh, cluster_to_keep=1):
 def evaluation_validation(view, points, inside):
     if view.gt_mask is None:
         return inside
-    R = torch.from_numpy(view.R).float().to(points.device)
-    T = torch.from_numpy(view.T).float().to(points.device)
-    points_cam = points @ R + T
-    pts2d = points_cam[:, :2] / points_cam[:, 2:]
-    pts2d = torch.addcmul(
-        pts2d.new_tensor(
-            [
-                (view.Cx * 2.0 + 1.0) / view.image_width - 1.0,
-                (view.Cy * 2.0 + 1.0) / view.image_height - 1.0,
-            ]
-        ),
-        pts2d.new_tensor([view.Fx * 2.0 / view.image_width, view.Fy * 2.0 / view.image_height]),
-        pts2d,
-    )
-    sampled_mask = torch.nn.functional.grid_sample(view.gt_mask[None].cuda(), pts2d[None, None], align_corners=True)
-    return (sampled_mask.squeeze() > 0.5) & inside
+    R = torch.as_tensor(view.R, device=points.device, dtype=points.dtype)
+    T = torch.as_tensor(view.T, device=points.device, dtype=points.dtype)
+    return project_foreground(view, points @ R + T) & inside
 
 
 @torch.no_grad()
@@ -207,26 +194,6 @@ def marching_tetrahedra_with_binary_search(
             occupancy = 1. - is_vacant.float()  # (N,)
             return 0.5 - occupancy.view(-1)  # (N,)    
     elif args.sdf_mode == "ours":
-        @torch.no_grad()
-        def evaluation_validation(view, points, inside):
-            if view.gt_mask is None:
-                return inside
-
-            points_cam = points @ view.R + view.T
-            pts2d = points_cam[:, :2] / points_cam[:, 2:]
-            pts2d = torch.addcmul(
-                pts2d.new_tensor(
-                    [
-                        (view.Cx * 2.0 + 1.0) / view.image_width - 1.0,
-                        (view.Cy * 2.0 + 1.0) / view.image_height - 1.0,
-                    ]
-                ),
-                pts2d.new_tensor([view.Fx * 2.0 / view.image_width, view.Fy * 2.0 / view.image_height]),
-                pts2d,
-            )
-            sampled_mask = torch.nn.functional.grid_sample(view.gt_mask[None].cuda(), pts2d[None, None], align_corners=True)
-            return (sampled_mask.squeeze() > 0.5) & inside
-        
         @torch.no_grad()
         def sdf_function(points):
             final_sdf = []
@@ -589,4 +556,3 @@ if __name__ == "__main__":
         pipeline.extract(args), 
         args,
     )
-    

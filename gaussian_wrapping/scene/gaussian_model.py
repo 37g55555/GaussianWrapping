@@ -1781,24 +1781,22 @@ class GaussianModel:
         assert self.use_radegs_densification
         
         n_init_points = self.get_xyz.shape[0]
-        # Extract points that satisfy the gradient condition
-        padded_grad = torch.zeros((n_init_points), device="cuda")
-        padded_grad[:grads.shape[0]] = grads.squeeze()
-        selected_pts_mask = torch.where(padded_grad >= grad_threshold, True, False)
-        if use_abs_grad:
-            padded_grad_abs = torch.zeros((n_init_points), device="cuda")
-            padded_grad_abs[:grads_abs.shape[0]] = grads_abs.squeeze()
-            selected_pts_mask_abs = torch.where(padded_grad_abs >= grad_abs_threshold, True, False)
-            selected_pts_mask = torch.logical_or(selected_pts_mask, selected_pts_mask_abs)
-        selected_pts_mask = torch.logical_and(selected_pts_mask,
-                                              torch.max(self.get_scaling, dim=1).values > self.percent_dense*scene_extent)
+        if selection_mask is None:
+            padded_grad = grads.new_zeros(n_init_points)
+            padded_grad[:grads.shape[0]] = grads.squeeze()
+            selected_pts_mask = padded_grad >= grad_threshold
+            if use_abs_grad:
+                padded_grad_abs = grads_abs.new_zeros(n_init_points)
+                padded_grad_abs[:grads_abs.shape[0]] = grads_abs.squeeze()
+                selected_pts_mask |= padded_grad_abs >= grad_abs_threshold
+        else:
+            # Appended clones never use the split budget.
+            selected_pts_mask = selection_mask.new_zeros(n_init_points)
+            selected_pts_mask[:selection_mask.numel()] = selection_mask
 
-        if selection_mask is not None:
-            allowed = torch.zeros_like(selected_pts_mask)
-            allowed[:selection_mask.shape[0]] = selection_mask
-            selected_pts_mask &= allowed
-            if not selected_pts_mask.any():
-                return
+        selected_pts_mask &= self.get_scaling.amax(dim=1) > self.percent_dense*scene_extent
+        if selection_mask is not None and not selected_pts_mask.any():
+            return
 
         stds = self.get_scaling[selected_pts_mask].repeat(N,1)
         means =torch.zeros((stds.size(0), 3),device="cuda")
@@ -1823,28 +1821,20 @@ class GaussianModel:
         else:
             new_gaussian_features = None
         
-        # Under a count budget, remove split parents before appending children.
-        # This avoids a temporary model count above the final cap.
+        new_culling = self._culling[selected_pts_mask].repeat(N, 1)
+        new_factor_culling = self.factor_culling[selected_pts_mask].repeat(N, 1)
         if selection_mask is not None:
-            new_culling = self._culling[selected_pts_mask].repeat(N,1)
-            new_factor_culling = self.factor_culling[selected_pts_mask].repeat(N,1)
+            # Replace parents before appending children to stay within the cap.
             self.prune_points(selected_pts_mask)
-
         self.densification_postfix(
-            new_xyz, new_features_dc, new_features_rest, new_opacity, new_scaling, new_rotation, 
+            new_xyz, new_features_dc, new_features_rest, new_opacity, new_scaling, new_rotation,
             new_base_occupancy, new_occupancy_shift, new_gaussian_features
         )
-        
-        if selection_mask is None:
-            new_culling = self._culling[selected_pts_mask].repeat(N,1)
-            new_factor_culling = self.factor_culling[selected_pts_mask].repeat(N,1)
         self._culling = torch.cat((self._culling, new_culling))
-        self.factor_culling = torch.cat((self.factor_culling, new_factor_culling))      
-
+        self.factor_culling = torch.cat((self.factor_culling, new_factor_culling))
         if selection_mask is None:
-            prune_filter = torch.cat((selected_pts_mask, torch.zeros(N * selected_pts_mask.sum(), device="cuda", dtype=bool)))
-            self.prune_points(prune_filter)
-        
+            self.prune_points(torch.cat((selected_pts_mask, selected_pts_mask.new_zeros(len(new_xyz)))))
+
     def densify_and_clone_radegs(
         self, grads, grad_threshold,  
         grads_abs, grad_abs_threshold, scene_extent,
@@ -1853,17 +1843,16 @@ class GaussianModel:
     ):
         assert self.use_radegs_densification
         
-        # Extract points that satisfy the gradient condition
-        selected_pts_mask = torch.where(torch.norm(grads, dim=-1) >= grad_threshold, True, False)
-        if use_abs_grad:
-            selected_pts_mask_abs = torch.where(torch.norm(grads_abs, dim=-1) >= grad_abs_threshold, True, False)
-            selected_pts_mask = torch.logical_or(selected_pts_mask, selected_pts_mask_abs)
-        selected_pts_mask = torch.logical_and(selected_pts_mask,
-                                              torch.max(self.get_scaling, dim=1).values <= self.percent_dense*scene_extent)
-        if selection_mask is not None:
-            selected_pts_mask &= selection_mask
-        
-        new_xyz = self._xyz[selected_pts_mask]
+        if selection_mask is None:
+            selection_mask_grad = torch.norm(grads, dim=-1) >= grad_threshold
+            if use_abs_grad:
+                selection_mask_grad |= torch.norm(grads_abs, dim=-1) >= grad_abs_threshold
+        else:
+            selection_mask_grad = selection_mask
+        selected_pts_mask = selection_mask_grad & (self.get_scaling.amax(dim=1) <= self.percent_dense*scene_extent)
+        if selection_mask is not None and not selected_pts_mask.any():
+            return
+
         # sample a new gaussian instead of fixing position
         stds = self.get_scaling[selected_pts_mask]
         means =torch.zeros((stds.size(0), 3),device="cuda")
@@ -1909,40 +1898,31 @@ class GaussianModel:
     ):
         assert self.use_radegs_densification
         
-        grads = self.xyz_gradient_accum / self.denom
-        grads[grads.isnan()] = 0.0
-
-        grads_abs = self.xyz_gradient_accum_abs / self.denom
-        grads_abs[grads_abs.isnan()] = 0.0
-        ratio = (torch.norm(grads, dim=-1) >= max_grad).float().mean()
-        Q = torch.quantile(grads_abs.reshape(-1), 1 - ratio)
-        
         before = self._xyz.shape[0]
-        selected = None
-        if N_max_gaussians is not None:
-            if N_max_gaussians <= 0:
-                raise ValueError('N_max_gaussians must be positive.')
-            budget = max(0, N_max_gaussians-before)
-            normal_error = torch.norm(grads, dim=-1)
-            absolute_error = torch.norm(grads_abs, dim=-1)
-            eligible = normal_error >= max_grad
-            score = normal_error / max(max_grad, torch.finfo(grads.dtype).tiny)
-            if use_abs_grad:
-                eligible |= absolute_error >= Q
-                score = torch.maximum(score, absolute_error/Q.clamp_min(torch.finfo(grads.dtype).tiny))
-            candidates = eligible.nonzero(as_tuple=True)[0]
-            selected = torch.zeros_like(eligible)
-            if budget and len(candidates):
-                count = min(budget, len(candidates))
-                best = candidates[score[candidates].topk(count, sorted=False).indices]
-                selected[best] = True
-        if selected is not None and not selected.any():
-            # Continue opacity/size pruning at the cap, without reallocating the model.
-            for tensor in (self.xyz_gradient_accum, self.xyz_gradient_accum_abs,
-                           self.xyz_gradient_accum_abs_max, self.denom, self.max_radii2D):
-                tensor.zero_()
-            clone = split = before
-        else:
+        budget = before if N_max_gaussians is None else max(0, N_max_gaussians-before)
+        clone = split = before
+        if budget:
+            grads = self.xyz_gradient_accum / self.denom
+            grads[grads.isnan()] = 0.0
+            grads_abs = self.xyz_gradient_accum_abs / self.denom
+            grads_abs[grads_abs.isnan()] = 0.0
+
+            error = torch.norm(grads, dim=-1)
+            eligible = error >= max_grad
+            Q = torch.quantile(grads_abs.reshape(-1), 1 - eligible.float().mean())
+            selected = None
+            if N_max_gaussians is not None:
+                eps = torch.finfo(error.dtype).tiny
+                score = error / max(max_grad, eps)
+                if use_abs_grad:
+                    abs_error = torch.norm(grads_abs, dim=-1)
+                    eligible |= abs_error >= Q
+                    score = torch.maximum(score, abs_error / Q.clamp_min(eps))
+                candidates = eligible.nonzero(as_tuple=True)[0]
+                selected = torch.zeros_like(eligible)
+                best = score[candidates].topk(min(budget, candidates.numel()), sorted=False).indices
+                selected[candidates[best]] = True
+
             self.densify_and_clone_radegs(grads, max_grad, grads_abs, Q, extent,
                                          use_abs_grad=use_abs_grad, selection_mask=selected)
             clone = self._xyz.shape[0]
@@ -1950,14 +1930,20 @@ class GaussianModel:
                                          use_abs_grad=use_abs_grad, selection_mask=selected)
             split = self._xyz.shape[0]
 
+        if N_max_gaussians is not None and split == before:
+            # An empty growth step still resets the densification statistics.
+            for buffer in (self.xyz_gradient_accum, self.xyz_gradient_accum_abs,
+                           self.xyz_gradient_accum_abs_max, self.denom, self.max_radii2D):
+                buffer.zero_()
+
         if self.use_unbounded_opacity:
             assert viewpoint_cameras is not None
             prune_mask = (
                 self.get_average_contribution(viewpoint_cameras=viewpoint_cameras, use_3D_filter=False) 
                 < min_opacity
-            ).squeeze()
+            ).reshape(-1)
         else:
-            prune_mask = (self.get_opacity < min_opacity).squeeze()
+            prune_mask = (self.get_opacity < min_opacity).reshape(-1)
         
         if max_screen_size is not None:
             big_points_vs = self.max_radii2D > max_screen_size
