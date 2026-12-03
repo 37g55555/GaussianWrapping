@@ -3,14 +3,11 @@
 
 ## Installation
 
-### COLMAP
-
-```bash
-sudo apt update
-sudo apt install -y colmap
-```
+Use Windows with x86-64 WSL 2, an [NVIDIA Windows driver with WSL CUDA support](https://docs.nvidia.com/cuda/wsl-user-guide/index.html), and Conda. Run the commands below in WSL.
 
 ### GaussianWrapping
+
+Install the [WSL CUDA Toolkit](https://developer.nvidia.com/cuda-downloads) for the version selected below.
 
 ```bash
 git clone --recurse-submodules https://github.com/37g55555/GaussianWrapping
@@ -19,7 +16,7 @@ conda create -n gaussian_wrapping python=3.9 -y
 conda activate gaussian_wrapping
 
 # Set CUDA paths (adjust version as needed)
-CUDA_VERSION=12.1 # or 11.8 (12.1 is best for 4090RTX)
+CUDA_VERSION=12.1 # or 11.8
 
 export CPATH=/usr/local/cuda-${CUDA_VERSION}/targets/x86_64-linux/include:$CPATH
 export LD_LIBRARY_PATH=/usr/local/cuda-${CUDA_VERSION}/targets/x86_64-linux/lib:$LD_LIBRARY_PATH
@@ -28,28 +25,47 @@ export PATH=/usr/local/cuda-${CUDA_VERSION}/bin:$PATH
 python install.py --cuda_version ${CUDA_VERSION}
 ```
 
+### CUDA COLMAP
+
+Check that `nvidia-smi` in WSL reports CUDA 12.9 or newer. The Conda environment supplies the COLMAP runtime separately from the toolkit used above to build GaussianWrapping.
+
+```bash
+conda create -y -n colmap-cuda --override-channels -c conda-forge \
+  'colmap=3.8=gpuhf37bfbc_130' 'cuda-version=12.9'
+export COLMAP_BIN="$(conda run -n colmap-cuda printenv CONDA_PREFIX)/bin/colmap"
+"$COLMAP_BIN" -h
+```
+
+The banner should show `COLMAP 3.8` and `with CUDA`. If Conda reports an older `__cuda` value after the driver check succeeds, prefix the create command with `CONDA_OVERRIDE_CUDA=12.9`. For a custom install, set `COLMAP_BIN` to the absolute WSL path of the CUDA COLMAP executable.
+
+### RealityScan
+
+Install [RealityScan](https://www.realityscan.com/download) on Windows. The script finds `RealityScan.exe` under `/mnt/c/Program Files/Epic Games/RealityScan*/` or on `PATH`. For a custom install, set its WSL path.
+
+```bash
+export REALITYSCAN_EXE="/mnt/c/Program Files/Epic Games/RealityScan_2.2/RealityScan.exe"
+```
+
 ### Blender
+
+The exporter looks for `tools/blender/blender`, `tools/blender/blender.exe`, or `blender` on WSL's `PATH`. To use a Windows install, link its directory from the repo root.
 
 ```bash
 mkdir -p tools
+ln -sT "/mnt/c/Program Files/Blender Foundation/Blender 5.2" tools/blender
+```
 
-wget https://download.blender.org/release/Blender4.5/blender-4.5.2-linux-x64.tar.xz \
-  -O tools/blender.tar.xz
+Or install the Linux build in WSL.
 
+```bash
+mkdir -p tools
+wget -O tools/blender.tar.xz https://download.blender.org/release/Blender4.5/blender-4.5.2-linux-x64.tar.xz
 tar -xJf tools/blender.tar.xz -C tools
-
 ln -sT blender-4.5.2-linux-x64 tools/blender
-
 tools/blender/blender --version
-
 ```
 
 ## Run
-
-Install RealityScan on Windows for automatic AI masking. In WSL, the script
-finds RealityScan under `/mnt/c/Program Files/Epic Games` or on `PATH`.
-Set `REALITYSCAN_EXE` to its WSL path for a custom installation.
-
 
 Assuming you stored the images of your project in the following structure:
 
@@ -66,15 +82,17 @@ Assuming you stored the images of your project in the following structure:
 cd GaussianWrapping
 conda activate gaussian_wrapping
 
+export COLMAP_BIN="$(conda run -n colmap-cuda printenv CONDA_PREFIX)/bin/colmap"
 export DATASET_PATH=/path/to/dataset
 bash run_pipeline.sh
 ```
 
 At the start of each full run, RealityScan generates masks for every input
 photo. The resulting PNGs replace the corresponding files in
-`$DATASET_PATH/masks`. Use a fresh COLMAP database when realigning so that
-feature extraction uses the new masks. The pipeline stops when COLMAP
-cannot merge the registered components.
+`$DATASET_PATH/masks`. Use a fresh `database.db` when realigning, and fresh
+`sparse/` and `dense/` folders when switching COLMAP builds. In a new shell,
+re-export `REALITYSCAN_EXE` if using a custom path. The pipeline stops when
+COLMAP cannot merge the registered components.
 
 The pipeline exports `outputs/mesh_ours_2pivots_repaired.fbx`
 with vertex colors and defaults to Z up and Y forward. Use the export
